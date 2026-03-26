@@ -1,0 +1,190 @@
+service: taskflow-api
+
+frameworkVersion: "3"
+
+provider:
+  name: aws
+  runtime: nodejs20.x
+  stage: ${opt:stage, 'dev'}
+  region: ${opt:region, 'us-east-1'}
+  memorySize: 256
+  timeout: 10
+  environment:
+    TASKS_TABLE: ${self:service}-tasks-${self:provider.stage}
+    COGNITO_USER_POOL_ID: !Ref CognitoUserPool
+  iam:
+    role:
+      statements:
+        - Effect: Allow
+          Action:
+            - dynamodb:PutItem
+            - dynamodb:GetItem
+            - dynamodb:UpdateItem
+            - dynamodb:DeleteItem
+            - dynamodb:Scan
+            - dynamodb:Query
+          Resource:
+            - !GetAtt TasksTable.Arn
+            - !Sub "${TasksTable.Arn}/index/*"
+  httpApi:
+    cors:
+      allowedOrigins:
+        - "*"
+      allowedHeaders:
+        - Content-Type
+        - Authorization
+      allowedMethods:
+        - GET
+        - POST
+        - PUT
+        - DELETE
+        - OPTIONS
+    authorizers:
+      cognitoAuthorizer:
+        type: jwt
+        identitySource: $request.header.Authorization
+        issuerUrl: !Sub "https://cognito-idp.${self:provider.region}.amazonaws.com/${CognitoUserPool}"
+        audience:
+          - !Ref CognitoUserPoolClient
+
+package:
+  individually: true
+  patterns:
+    - "!node_modules/**"
+    - "!tests/**"
+    - "!.git/**"
+
+functions:
+  createTask:
+    handler: src/handlers/createTask.handler
+    description: Create a new task
+    package:
+      patterns:
+        - "src/handlers/createTask.js"
+        - "src/utils/**"
+    events:
+      - httpApi:
+          path: /tasks
+          method: POST
+          authorizer:
+            name: cognitoAuthorizer
+
+  getTasks:
+    handler: src/handlers/getTasks.handler
+    description: Get all tasks for a user
+    package:
+      patterns:
+        - "src/handlers/getTasks.js"
+        - "src/utils/**"
+    events:
+      - httpApi:
+          path: /tasks
+          method: GET
+          authorizer:
+            name: cognitoAuthorizer
+
+  getTask:
+    handler: src/handlers/getTask.handler
+    description: Get a single task by ID
+    package:
+      patterns:
+        - "src/handlers/getTask.js"
+        - "src/utils/**"
+    events:
+      - httpApi:
+          path: /tasks/{id}
+          method: GET
+          authorizer:
+            name: cognitoAuthorizer
+
+  updateTask:
+    handler: src/handlers/updateTask.handler
+    description: Update a task
+    package:
+      patterns:
+        - "src/handlers/updateTask.js"
+        - "src/utils/**"
+    events:
+      - httpApi:
+          path: /tasks/{id}
+          method: PUT
+          authorizer:
+            name: cognitoAuthorizer
+
+  deleteTask:
+    handler: src/handlers/deleteTask.handler
+    description: Delete a task
+    package:
+      patterns:
+        - "src/handlers/deleteTask.js"
+        - "src/utils/**"
+    events:
+      - httpApi:
+          path: /tasks/{id}
+          method: DELETE
+          authorizer:
+            name: cognitoAuthorizer
+
+resources:
+  Resources:
+    TasksTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.TASKS_TABLE}
+        BillingMode: PAY_PER_REQUEST
+        AttributeDefinitions:
+          - AttributeName: userId
+            AttributeType: S
+          - AttributeName: taskId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: userId
+            KeyType: HASH
+          - AttributeName: taskId
+            KeyType: RANGE
+
+    CognitoUserPool:
+      Type: AWS::Cognito::UserPool
+      Properties:
+        UserPoolName: taskflow-user-pool-${self:provider.stage}
+        AutoVerifiedAttributes:
+          - email
+        UsernameAttributes:
+          - email
+        Policies:
+          PasswordPolicy:
+            MinimumLength: 8
+            RequireUppercase: true
+            RequireLowercase: true
+            RequireNumbers: true
+            RequireSymbols: false
+        Schema:
+          - Name: email
+            Required: true
+            Mutable: true
+          - Name: name
+            Required: false
+            Mutable: true
+
+    CognitoUserPoolClient:
+      Type: AWS::Cognito::UserPoolClient
+      Properties:
+        ClientName: taskflow-client-${self:provider.stage}
+        UserPoolId: !Ref CognitoUserPool
+        ExplicitAuthFlows:
+          - ALLOW_USER_SRP_AUTH
+          - ALLOW_REFRESH_TOKEN_AUTH
+          - ALLOW_USER_PASSWORD_AUTH
+        GenerateSecret: false
+        PreventUserExistenceErrors: ENABLED
+
+  Outputs:
+    ApiEndpoint:
+      Description: API Gateway endpoint URL
+      Value: !Sub "https://${HttpApi}.execute-api.${self:provider.region}.amazonaws.com"
+    UserPoolId:
+      Description: Cognito User Pool ID
+      Value: !Ref CognitoUserPool
+    UserPoolClientId:
+      Description: Cognito User Pool Client ID
+      Value: !Ref CognitoUserPoolClient
